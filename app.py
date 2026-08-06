@@ -52,6 +52,7 @@ if not OPENROUTER_API_KEY:
 
 # configuration
 INDEX_PERSIST_DIR = "./index"
+DOCS_DIR = "./docs"
 # Local ONNX embedding model (no API cost). Changing this requires rebuilding the index.
 EMBED_MODEL_NAME = os.getenv("EMBED_MODEL_NAME", "BAAI/bge-small-en-v1.5")
 # Free OpenRouter model; override with OPENROUTER_MODEL if this one is deprecated.
@@ -140,9 +141,42 @@ class QueryResponse(BaseModel):
     answer: str
 
 
+def _stored_index_embedding_dim(persist_dir: str) -> int | None:
+    """Return the embedding dimension of the persisted index, or None if unknown."""
+    try:
+        with open(os.path.join(persist_dir, "default__vector_store.json")) as f:
+            data = json.load(f)
+        embedding_dict = data.get("embedding_dict", {})
+        if embedding_dict:
+            return len(next(iter(embedding_dict.values())))
+    except Exception:
+        pass
+    return None
+
+
+def _rebuild_index_from_docs():
+    """Rebuild the index from DOCS_DIR with the current embedding model, or None."""
+    from llama_index.core import SimpleDirectoryReader, VectorStoreIndex
+
+    if not (os.path.isdir(DOCS_DIR) and os.listdir(DOCS_DIR)):
+        print(f"Cannot rebuild index: no documents in {DOCS_DIR}.")
+        return None
+    try:
+        documents = SimpleDirectoryReader(DOCS_DIR).load_data()
+        new_index = VectorStoreIndex.from_documents(documents, embed_model=embed_model)
+        new_index.storage_context.persist(persist_dir=INDEX_PERSIST_DIR)
+        print("Index rebuilt from docs and persisted.")
+        return new_index
+    except Exception as e:
+        print(f"Failed to rebuild index from docs: {e}")
+        return None
+
+
 def init_models_and_index():
     """
     Initialize embedding model, llm, and load index from disk (if exists).
+    An index built with a different embedding model (e.g. the old Gemini
+    3072-dim index) is detected by dimension mismatch and rebuilt from docs.
     Called once at startup.
     """
     global embed_model, llm, index
@@ -162,6 +196,15 @@ def init_models_and_index():
         llm = None
 
     if os.path.isdir(INDEX_PERSIST_DIR) and os.listdir(INDEX_PERSIST_DIR):
+        stored_dim = _stored_index_embedding_dim(INDEX_PERSIST_DIR)
+        model_dim = len(embed_model.get_text_embedding("dimension probe"))
+        if stored_dim is not None and stored_dim != model_dim:
+            print(
+                f"Persisted index embedding dim ({stored_dim}) does not match "
+                f"current model dim ({model_dim}); rebuilding from docs."
+            )
+            index = _rebuild_index_from_docs()
+            return
         try:
             storage_context = StorageContext.from_defaults(
                 persist_dir=INDEX_PERSIST_DIR
@@ -170,10 +213,10 @@ def init_models_and_index():
             print("Index loaded from disk.")
         except Exception as e:
             print(f"Failed to load index from disk: {e}")
-            index = None
+            index = _rebuild_index_from_docs()
     else:
-        print("No index on disk yet. Call /reindex to build it.")
-        index = None
+        print("No index on disk yet; trying to build from docs.")
+        index = _rebuild_index_from_docs()
 
 
 def init_sheets_client():

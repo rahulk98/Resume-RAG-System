@@ -193,6 +193,79 @@ def test_index_persist_and_reload_roundtrip(tmp_path, embed_model, vector_index)
     assert any("skills" in n.text.lower() or "python" in n.text.lower() for n in nodes)
 
 
+@pytest.fixture()
+def old_gemini_style_index_dir(tmp_path):
+    """Persist an index built with 3072-dim embeddings, like the old Gemini index."""
+    from llama_index.core.embeddings import MockEmbedding
+
+    persist_dir = str(tmp_path / "old_index")
+    old_index = VectorStoreIndex.from_documents(
+        SAMPLE_DOCS, embed_model=MockEmbedding(embed_dim=3072)
+    )
+    old_index.storage_context.persist(persist_dir=persist_dir)
+    return persist_dir
+
+
+def _run_startup(monkeypatch, persist_dir, docs_dir):
+    monkeypatch.setattr(app_module, "OPENROUTER_API_KEY", "dummy-key")
+    monkeypatch.setattr(app_module, "INDEX_PERSIST_DIR", persist_dir)
+    monkeypatch.setattr(app_module, "DOCS_DIR", docs_dir)
+    app_module.index = None
+    app_module.init_models_and_index()
+
+
+def test_startup_detects_stored_dim(old_gemini_style_index_dir):
+    assert app_module._stored_index_embedding_dim(old_gemini_style_index_dir) == 3072
+
+
+def test_startup_rebuilds_old_gemini_index_from_docs(
+    monkeypatch, tmp_path, old_gemini_style_index_dir
+):
+    """Backwards compatibility: a Docker rebuild that ships the old Gemini-built
+    index must not break — the app rebuilds it from docs/ at startup."""
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir()
+    (docs_dir / "resume.txt").write_text(
+        "Rahul Krishnan is a software engineer skilled in Python and FastAPI."
+    )
+
+    _run_startup(monkeypatch, old_gemini_style_index_dir, str(docs_dir))
+
+    assert app_module.index is not None
+    # rebuilt index was re-persisted with the new model's dimension
+    assert app_module._stored_index_embedding_dim(old_gemini_style_index_dir) == 384
+    nodes = app_module.index.as_retriever(similarity_top_k=1).retrieve("Rahul's skills?")
+    assert len(nodes) == 1
+    app_module.index = None
+    app_module.llm = None
+
+
+def test_startup_old_index_without_docs_degrades_gracefully(
+    monkeypatch, tmp_path, old_gemini_style_index_dir
+):
+    """No docs to rebuild from: the app must still boot with index unset."""
+    _run_startup(monkeypatch, old_gemini_style_index_dir, str(tmp_path / "missing_docs"))
+
+    assert app_module.index is None
+    client = TestClient(app_module.app)
+    r = client.get("/health")
+    assert r.status_code == 200
+    assert r.json()["model_loaded"] is False
+    app_module.llm = None
+
+
+def test_startup_loads_matching_index_without_rebuild(monkeypatch, tmp_path, vector_index):
+    """A current-format (384-dim) index loads directly, no rebuild attempted."""
+    persist_dir = str(tmp_path / "current_index")
+    vector_index.storage_context.persist(persist_dir=persist_dir)
+
+    _run_startup(monkeypatch, persist_dir, str(tmp_path / "missing_docs"))
+
+    assert app_module.index is not None
+    app_module.index = None
+    app_module.llm = None
+
+
 def test_openrouter_llm_configuration():
     """The OpenRouter LLM wires up with the free-router default and streaming support."""
     from llama_index.llms.openrouter import OpenRouter
