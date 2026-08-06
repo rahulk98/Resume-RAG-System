@@ -6,6 +6,7 @@ embedding path is exercised for real with the local fastembed model.
 Run the live OpenRouter smoke tests with:  pytest -m live  (needs OPENROUTER_API_KEY)
 """
 
+import json
 import os
 
 import pytest
@@ -165,8 +166,15 @@ def test_stream_endpoint_sse_format(client):
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("text/event-stream")
     body = r.text
-    assert body.count("data: ") >= 2  # at least one token + [DONE]
+    # real token-by-token streaming: several token events, not one buffered blob
+    assert body.count("data: ") > 3
     assert body.rstrip().endswith("data: [DONE]")
+    tokens = [
+        json.loads(line[6:])["token"]
+        for line in body.splitlines()
+        if line.startswith("data: ") and line != "data: [DONE]"
+    ]
+    assert len("".join(tokens)) > 0
 
 
 def test_stream_endpoint_caches_response(client):

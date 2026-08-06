@@ -268,16 +268,30 @@ def health():
     return HealthResponse(status="ok", model_loaded=index is not None)
 
 
-def _build_query_engine(top_k: int = 5, streaming: bool = False):
+QA_TEMPLATE = (
+    SYSTEM_PROMPT + "\n\nContext:\n{context_str}\n\nQuestion: {query_str}\nAnswer:"
+)
+
+
+def _build_query_engine(top_k: int = 5):
     return index.as_query_engine(
         llm=llm,
         similarity_top_k=top_k,
         response_mode="compact",
-        streaming=streaming,
-        text_qa_template=PromptTemplate(
-            SYSTEM_PROMPT + "\n\nContext:\n{context_str}\n\nQuestion: {query_str}\nAnswer:"
-        ),
+        text_qa_template=PromptTemplate(QA_TEMPLATE),
     )
+
+
+def _stream_llm_tokens(query_text: str, top_k: int):
+    """Retrieve context and stream raw LLM deltas. The query engine's streaming
+    mode buffers the full answer in current llama-index, so we stream from the
+    LLM directly using the same prompt the query engine would build."""
+    nodes = index.as_retriever(similarity_top_k=top_k).retrieve(query_text)
+    context_str = "\n\n".join(n.get_content() for n in nodes)
+    prompt = QA_TEMPLATE.format(context_str=context_str, query_str=query_text)
+    for chunk in llm.stream_complete(prompt):
+        if chunk.delta:
+            yield chunk.delta
 
 
 def _validate_query(request: QueryRequest, req: Request) -> tuple[str, str, int]:
@@ -325,18 +339,22 @@ def query_stream(request: QueryRequest, background_tasks: BackgroundTasks, req: 
         return StreamingResponse(cached_gen(), media_type="text/event-stream")
 
     try:
-        query_engine = _build_query_engine(top_k, streaming=True)
-        streaming_response = query_engine.query(query_text)
+        token_stream = _stream_llm_tokens(query_text, top_k)
         _daily_count += 1
 
         def token_generator():
             full_response = ""
-            for token in streaming_response.response_gen:
-                full_response += token
-                yield f"data: {json.dumps({'token': token})}\n\n"
+            try:
+                for token in token_stream:
+                    full_response += token
+                    yield f"data: {json.dumps({'token': token})}\n\n"
+            except Exception as e:
+                print(f"Stream interrupted: {e}")
+                yield f"data: {json.dumps({'error': 'stream interrupted'})}\n\n"
             yield "data: [DONE]\n\n"
-            set_cache(query_text, full_response)
-            background_tasks.add_task(log_to_sheets, query_text, full_response, client_ip)
+            if full_response:
+                set_cache(query_text, full_response)
+                background_tasks.add_task(log_to_sheets, query_text, full_response, client_ip)
 
         return StreamingResponse(token_generator(), media_type="text/event-stream")
     except Exception as e:
