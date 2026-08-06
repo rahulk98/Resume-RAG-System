@@ -4,12 +4,16 @@
 Hosted and running at [rahul-krishnan.is-a.dev](https://rahul-krishnan.is-a.dev).
 
 ### Overview
-Retrieval-Augmented Generation (RAG) API that indexes documents in `docs/` and answers questions using LlamaIndex with Google Gemini (embeddings + LLM). FastAPI provides `/health` and `/query` endpoints. Containerized with Docker and deployed as an API on GCP Free tier.
+Retrieval-Augmented Generation (RAG) API that indexes documents in `docs/` and answers questions using LlamaIndex. The LLM runs on OpenRouter's free-model router (`openrouter/free`) and embeddings run locally with fastembed (`BAAI/bge-small-en-v1.5`, ONNX) — so there are no per-query API charges. FastAPI provides `/health`, `/query`, and `/query/stream` endpoints. Containerized with Docker and deployed as an API on GCP Free tier.
 
 ### Prerequisites
 - **Python**: 3.12+
-- **Environment**: `GOOGLE_API_KEY` set (in shell or `.env`)
-  - Optional Supabase logging: set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` (or `SUPABASE_ANON_KEY`)
+- **Environment**: `OPENROUTER_API_KEY` set (in shell or `.env`) — get a free key at [openrouter.ai](https://openrouter.ai)
+  - Optional: `OPENROUTER_MODEL` to pin a specific model (default `openrouter/free`, which auto-routes to an available free model). Note: do **not** use `openrouter/auto:free` — it does not restrict routing to free models and can incur charges.
+  - Optional: `EMBED_MODEL_NAME` to change the local embedding model (default `BAAI/bge-small-en-v1.5`). Changing it requires rebuilding the index.
+  - Optional Sheets logging: set `SHEETS_JSON_KEY` (service-account JSON)
+
+> **Migrating from the Gemini version?** The embedding model changed (3072-dim Gemini → 384-dim local BGE), so you must rebuild the index once with `python build_index.py` before deploying.
 
 ### Quickstart
 ```bash
@@ -41,8 +45,15 @@ python -m uvicorn app:app --host 0.0.0.0 --port 8000
 docker build -t rag-resume-api .
 
 # Run
-docker run -e GOOGLE_API_KEY=YOUR_KEY -p 8000:8000 rag-resume-api
+docker run -e OPENROUTER_API_KEY=YOUR_KEY -p 8000:8000 rag-resume-api
 ```
+
+### Tests
+```bash
+pip install pytest httpx
+pytest tests/ -v
+```
+The suite mocks the LLM, so no API key or network is needed. To also run the live OpenRouter smoke test, set `OPENROUTER_API_KEY` and run `pytest tests/ -v -m live`.
 
 ### Screenshots
 ![Screenshot 1](screenshots/ss1.jpg)

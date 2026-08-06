@@ -23,4 +23,4 @@ scripts/publish-docker.ps1
 commands.txt
 docs/plans/
 *.json
-CLAUDE.md
+CLAUDE.md.pytest_cache/
