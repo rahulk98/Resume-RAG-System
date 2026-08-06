@@ -16,6 +16,7 @@ from llama_index.core.llms import MockLLM
 from llama_index.embeddings.fastembed import FastEmbedEmbedding
 
 import app as app_module
+import retrieval
 
 SAMPLE_DOCS = [
     Document(text="Rahul Krishnan is a software engineer with experience in Python, "
@@ -51,19 +52,28 @@ def vector_index(embed_model):
     return VectorStoreIndex.from_documents(SAMPLE_DOCS, embed_model=embed_model)
 
 
+@pytest.fixture(scope="session")
+def hybrid_retriever(vector_index):
+    return retrieval.build_hybrid_retriever(vector_index)
+
+
 @pytest.fixture()
-def client(vector_index, embed_model):
-    """TestClient with a real (local-embedding) index and a mocked LLM."""
+def client(vector_index, embed_model, hybrid_retriever):
+    """TestClient with a real (local-embedding) hybrid index and a mocked LLM."""
     app_module.index = vector_index
     app_module.embed_model = embed_model
+    app_module.retriever = hybrid_retriever
+    app_module.reranker = None  # cross-encoder covered by test_retrieval tests
     app_module.llm = CountingMockLLM(max_tokens=32)
     CountingMockLLM.call_count = 0
     # reset per-test state
     app_module._rate_store.clear()
     app_module._query_cache.clear()
+    app_module._sessions.clear()
     app_module._daily_count = 0
     yield TestClient(app_module.app)
     app_module.index = None
+    app_module.retriever = None
     app_module.llm = None
 
 
@@ -199,6 +209,61 @@ def test_index_persist_and_reload_roundtrip(tmp_path, embed_model, vector_index)
     nodes = reloaded.as_retriever(similarity_top_k=2).retrieve("What are Rahul's skills?")
     assert len(nodes) == 2
     assert any("skills" in n.text.lower() or "python" in n.text.lower() for n in nodes)
+
+
+def test_multi_turn_session_condenses_followup(client):
+    r1 = client.post("/query", json={"query": "Where does Rahul work?", "session_id": "s1"})
+    assert r1.status_code == 200
+    assert CountingMockLLM.call_count == 1  # no history yet -> no condense call
+
+    r2 = client.post("/query", json={"query": "What did he do there?", "session_id": "s1"})
+    assert r2.status_code == 200
+    # follow-up: one condense call + one answer call
+    assert CountingMockLLM.call_count == 3
+    assert len(app_module._sessions["s1"]["turns"]) == 2
+
+
+def test_sessions_are_isolated(client):
+    client.post("/query", json={"query": "Question one", "session_id": "a"})
+    client.post("/query", json={"query": "Question two", "session_id": "b"})
+    assert len(app_module._sessions["a"]["turns"]) == 1
+    assert len(app_module._sessions["b"]["turns"]) == 1
+
+
+def test_session_without_id_is_stateless(client):
+    client.post("/query", json={"query": "No session here"})
+    assert app_module._sessions == {}
+
+
+def test_session_history_capped(client):
+    for i in range(app_module.MAX_HISTORY_TURNS + 5):
+        client.post("/query", json={"query": f"unique question {i}", "session_id": "cap"})
+    assert len(app_module._sessions["cap"]["turns"]) == app_module.MAX_HISTORY_TURNS
+
+
+def test_expired_session_forgotten(client):
+    client.post("/query", json={"query": "Old question", "session_id": "expiring"})
+    app_module._sessions["expiring"]["ts"] -= app_module.SESSION_TTL + 1
+    assert app_module._get_session_history("expiring") == []
+
+
+def test_hybrid_retrieval_finds_keyword_and_semantic_matches(hybrid_retriever):
+    """BM25 catches exact keywords; vector side catches paraphrases."""
+    keyword_nodes = retrieval.retrieve(hybrid_retriever, None, "LlamaIndex", 2)
+    assert any("LlamaIndex" in n.get_content() for n in keyword_nodes)
+    semantic_nodes = retrieval.retrieve(
+        hybrid_retriever, None, "What web backend technologies does he know?", 2
+    )
+    assert any("FastAPI" in n.get_content() for n in semantic_nodes)
+
+
+def test_reranker_orders_by_relevance(hybrid_retriever):
+    """The local cross-encoder puts the most relevant chunk first."""
+    reranker = retrieval.load_reranker()
+    assert reranker is not None
+    nodes = retrieval.retrieve(hybrid_retriever, reranker, "What are Rahul's skills?", 3)
+    assert len(nodes) == 3
+    assert "skills" in nodes[0].get_content().lower()
 
 
 @pytest.fixture()

@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements.txt pytest httpx
+      - name: Unit and API tests (LLM mocked, embeddings real)
+        run: pytest -q
+      - name: Retrieval quality gate (offline eval)
+        run: python evals/run_eval.py
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # index/ and docs/ are gitignored (private); build with empty stand-ins —
+      # the app rebuilds/loads them at deploy time
+      - name: Create placeholder dirs
+        run: mkdir -p index docs
+      - name: Docker build
+        run: docker build -f DOCKERFILE -t rag-resume-api .
