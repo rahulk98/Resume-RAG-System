@@ -1,34 +1,36 @@
 from llama_index.core import SimpleDirectoryReader
 from llama_index.core import VectorStoreIndex
-from llama_index.embeddings.google_genai import GoogleGenAIEmbedding
-from llama_index.llms.google_genai import GoogleGenAI
+from llama_index.embeddings.fastembed import FastEmbedEmbedding
+from llama_index.llms.openrouter import OpenRouter
 from dotenv import load_dotenv
 import os
 
 load_dotenv()
-GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
-if not GOOGLE_API_KEY:
-    raise RuntimeError("GOOGLE_API_KEY not found in .env")
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
+if not OPENROUTER_API_KEY:
+    raise RuntimeError("OPENROUTER_API_KEY not found in .env")
+
+EMBED_MODEL_NAME = os.getenv("EMBED_MODEL_NAME", "BAAI/bge-small-en-v1.5")
+LLM_MODEL_NAME = os.getenv("OPENROUTER_MODEL", "openrouter/free")
 
 
 def build_index():
     # Read all the relevant documents in docs folder
     documents = SimpleDirectoryReader("./docs").load_data()
 
-    # Setup the gemini model for embeddings
-    embed_model = GoogleGenAIEmbedding(
-        model_name="gemini-embedding-001", embed_batch_size=100, api_key=GOOGLE_API_KEY
-    )
+    # Local ONNX embedding model — runs in-process, no API cost
+    embed_model = FastEmbedEmbedding(model_name=EMBED_MODEL_NAME)
     # Build the vector store index from the documents in docs folder
     index = VectorStoreIndex.from_documents(documents, embed_model=embed_model)
 
     # Store the index for reuse
     index.storage_context.persist(persist_dir="./index")
 
-    # Initliase the LLM
-    llm = GoogleGenAI(
-        model="gemini-2.5-flash",
-        api_key=GOOGLE_API_KEY,  # uses GOOGLE_API_KEY env var by default
+    # Initliase the LLM (free OpenRouter model)
+    llm = OpenRouter(
+        model=LLM_MODEL_NAME,
+        api_key=OPENROUTER_API_KEY,
+        max_tokens=1024,
     )
 
     # create a query engine and query

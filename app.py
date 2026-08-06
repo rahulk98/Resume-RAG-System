@@ -7,8 +7,8 @@ import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from dotenv import load_dotenv
-from llama_index.embeddings.google_genai import GoogleGenAIEmbedding
-from llama_index.llms.google_genai import GoogleGenAI
+from llama_index.embeddings.fastembed import FastEmbedEmbedding
+from llama_index.llms.openrouter import OpenRouter
 from llama_index.core import StorageContext, load_index_from_storage, PromptTemplate
 from contextlib import asynccontextmanager
 import uvicorn
@@ -46,14 +46,16 @@ app.add_middleware(
     max_age=86400,
 )
 
-GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
-if not GOOGLE_API_KEY:
-    print("WARNING: GOOGLE_API_KEY not found in environment. RAG queries will not work.")
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
+if not OPENROUTER_API_KEY:
+    print("WARNING: OPENROUTER_API_KEY not found in environment. RAG queries will not work.")
 
 # configuration
 INDEX_PERSIST_DIR = "./index"
-EMBED_MODEL_NAME = "gemini-embedding-001"
-LLM_MODEL_NAME = "gemini-2.5-flash"
+# Local ONNX embedding model (no API cost). Changing this requires rebuilding the index.
+EMBED_MODEL_NAME = os.getenv("EMBED_MODEL_NAME", "BAAI/bge-small-en-v1.5")
+# Free OpenRouter model; override with OPENROUTER_MODEL if this one is deprecated.
+LLM_MODEL_NAME = os.getenv("OPENROUTER_MODEL", "openrouter/free")
 
 SYSTEM_PROMPT = (
     "You are a helpful assistant that answers questions about Rahul Krishnan based on his resume, "
@@ -74,7 +76,7 @@ RATE_LIMIT = 10
 RATE_WINDOW = 60  # seconds
 _rate_store: dict[str, list[float]] = defaultdict(list)
 
-# Daily Gemini API call limit
+# Daily LLM API call limit
 DAILY_QUERY_LIMIT = 30
 _daily_count = 0
 _daily_reset_date = datetime.now(timezone.utc).date()
@@ -144,19 +146,16 @@ def init_models_and_index():
     Called once at startup.
     """
     global embed_model, llm, index
-    if not GOOGLE_API_KEY:
+    if not OPENROUTER_API_KEY:
         print("Skipping model initialization — no API key.")
         return
-    embed_model = GoogleGenAIEmbedding(
-        model_name=EMBED_MODEL_NAME,
-        embed_batch_size=100,
-        api_key=GOOGLE_API_KEY,
-    )
+    embed_model = FastEmbedEmbedding(model_name=EMBED_MODEL_NAME)
 
     try:
-        llm = GoogleGenAI(
+        llm = OpenRouter(
             model=LLM_MODEL_NAME,
-            api_key=GOOGLE_API_KEY,
+            api_key=OPENROUTER_API_KEY,
+            max_tokens=1024,
         )
     except Exception as e:
         print(f"Failed to initialize LLM: {e}")
