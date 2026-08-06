@@ -9,8 +9,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Pre-download the local embedding model so the container doesn't fetch it at startup
 RUN python -c "from fastembed import TextEmbedding; TextEmbedding('BAAI/bge-small-en-v1.5')"
 
-# Copy the application code
+# Copy the application code. docs/ lets the app rebuild the index at startup
+# if the shipped index/ was built with a different embedding model.
 COPY index/ ./index/
+COPY docs/ ./docs/
 COPY app.py .
 
 EXPOSE 8000

@@ -6,9 +6,8 @@ from dotenv import load_dotenv
 import os
 
 load_dotenv()
+# Only needed for the test query at the end — embeddings are local and free.
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
-if not OPENROUTER_API_KEY:
-    raise RuntimeError("OPENROUTER_API_KEY not found in .env")
 
 EMBED_MODEL_NAME = os.getenv("EMBED_MODEL_NAME", "BAAI/bge-small-en-v1.5")
 LLM_MODEL_NAME = os.getenv("OPENROUTER_MODEL", "openrouter/free")
@@ -25,6 +24,10 @@ def build_index():
 
     # Store the index for reuse
     index.storage_context.persist(persist_dir="./index")
+
+    if not OPENROUTER_API_KEY:
+        print("Index built. Set OPENROUTER_API_KEY to also run a test query.")
+        return
 
     # Initliase the LLM (free OpenRouter model)
     llm = OpenRouter(
