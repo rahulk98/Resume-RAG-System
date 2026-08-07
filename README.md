@@ -23,7 +23,7 @@ Retrieval-Augmented Generation (RAG) API that indexes documents in `docs/` and a
   - Optional: `EMBED_MODEL_NAME` to change the local embedding model (default `BAAI/bge-small-en-v1.5`). Changing it requires rebuilding the index.
   - Optional Sheets logging: set `SHEETS_JSON_KEY` (service-account JSON)
 
-> **Migrating from the Gemini version?** The embedding model changed (3072-dim Gemini → 384-dim local BGE), so the old persisted index is incompatible. This is handled automatically: at startup the app detects the dimension mismatch and rebuilds the index from `docs/` (the Docker image now includes `docs/` for this). You can also rebuild manually with `python build_index.py` — no API key needed for indexing, since embeddings run locally.
+> **Migrating from the Gemini version?** The embedding model changed (3072-dim Gemini → 384-dim local BGE), so the old persisted index is incompatible. Rebuild it once with `python build_index.py` (no API key needed — embeddings run locally). Safety nets: the Docker build fails fast if the shipped index doesn't match the embedding model (`check_index.py`), and at startup the app rebuilds a mismatched index from `docs/` when that folder is present. Raw documents are never copied into the Docker image.
 
 ### Quickstart
 ```bash
