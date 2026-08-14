@@ -13,6 +13,7 @@ wheels/
 todo.md
 test_script.py
 docs/
+/docs
 index/
 archived-docs/
 .DS_Store
