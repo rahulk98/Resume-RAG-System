@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements.txt pytest httpx
+      - name: Unit and API tests (LLM mocked, embeddings real)
+        run: pytest -q
+      - name: Retrieval quality gate (offline eval)
+        run: python evals/run_eval.py
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # index/ is gitignored (private); build with an empty stand-in — the
+      # build-time index check treats a missing index as "ship without one"
+      - name: Create placeholder dir
+        run: mkdir -p index
+      - name: Docker build
+        run: docker build -f DOCKERFILE -t rag-resume-api .

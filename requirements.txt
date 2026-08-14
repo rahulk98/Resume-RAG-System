@@ -1,8 +1,9 @@
 fastapi>=0.120.0
-google-generativeai>=0.3.0
 llama-index>=0.14.5
-llama-index-embeddings-google-genai>=0.3.1
-llama-index-llms-google-genai>=0.6.2
+llama-index-embeddings-fastembed>=0.4.0
+llama-index-retrievers-bm25>=0.7.0
+fastembed>=0.4.0
+llama-index-llms-openrouter>=0.4.0
 python-dotenv>=1.1.1
 uvicorn>=0.38.0
 gspread>=6.0.0

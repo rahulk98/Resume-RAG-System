@@ -7,9 +7,11 @@ import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from dotenv import load_dotenv
-from llama_index.embeddings.google_genai import GoogleGenAIEmbedding
-from llama_index.llms.google_genai import GoogleGenAI
-from llama_index.core import StorageContext, load_index_from_storage, PromptTemplate
+from llama_index.embeddings.fastembed import FastEmbedEmbedding
+from llama_index.llms.openrouter import OpenRouter
+from llama_index.core import StorageContext, load_index_from_storage
+
+import retrieval
 from contextlib import asynccontextmanager
 import uvicorn
 from fastapi.middleware.cors import CORSMiddleware
@@ -46,14 +48,17 @@ app.add_middleware(
     max_age=86400,
 )
 
-GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
-if not GOOGLE_API_KEY:
-    print("WARNING: GOOGLE_API_KEY not found in environment. RAG queries will not work.")
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
+if not OPENROUTER_API_KEY:
+    print("WARNING: OPENROUTER_API_KEY not found in environment. RAG queries will not work.")
 
 # configuration
 INDEX_PERSIST_DIR = "./index"
-EMBED_MODEL_NAME = "gemini-embedding-001"
-LLM_MODEL_NAME = "gemini-2.5-flash"
+DOCS_DIR = "./docs"
+# Local ONNX embedding model (no API cost). Changing this requires rebuilding the index.
+EMBED_MODEL_NAME = os.getenv("EMBED_MODEL_NAME", "BAAI/bge-small-en-v1.5")
+# Free OpenRouter model; override with OPENROUTER_MODEL if this one is deprecated.
+LLM_MODEL_NAME = os.getenv("OPENROUTER_MODEL", "openrouter/free")
 
 SYSTEM_PROMPT = (
     "You are a helpful assistant that answers questions about Rahul Krishnan based on his resume, "
@@ -68,13 +73,15 @@ index = None
 embed_model = None
 llm = None
 sheets_worksheet = None
+retriever = None
+reranker = None
 
 # Rate limiting: max 10 requests per IP per minute
 RATE_LIMIT = 10
 RATE_WINDOW = 60  # seconds
 _rate_store: dict[str, list[float]] = defaultdict(list)
 
-# Daily Gemini API call limit
+# Daily LLM API call limit
 DAILY_QUERY_LIMIT = 30
 _daily_count = 0
 _daily_reset_date = datetime.now(timezone.utc).date()
@@ -83,6 +90,12 @@ _daily_reset_date = datetime.now(timezone.utc).date()
 _query_cache: dict[str, tuple[str, float]] = {}
 CACHE_TTL = 3600  # 1 hour
 CACHE_MAX_SIZE = 100
+
+# Multi-turn chat sessions: {session_id: {"turns": [(role, text)], "ts": last_used}}
+_sessions: dict[str, dict] = {}
+SESSION_TTL = 1800  # 30 minutes
+MAX_SESSIONS = 500
+MAX_HISTORY_TURNS = 10  # question+answer pairs kept per session
 
 
 
@@ -131,6 +144,7 @@ class HealthResponse(BaseModel):
 class QueryRequest(BaseModel):
     query: str
     top_k: Optional[int] = None
+    session_id: Optional[str] = None  # enables multi-turn follow-up questions
 
 
 class QueryResponse(BaseModel):
@@ -138,43 +152,87 @@ class QueryResponse(BaseModel):
     answer: str
 
 
+def _stored_index_embedding_dim(persist_dir: str) -> int | None:
+    """Return the embedding dimension of the persisted index, or None if unknown."""
+    try:
+        with open(os.path.join(persist_dir, "default__vector_store.json")) as f:
+            data = json.load(f)
+        embedding_dict = data.get("embedding_dict", {})
+        if embedding_dict:
+            return len(next(iter(embedding_dict.values())))
+    except Exception:
+        pass
+    return None
+
+
+def _rebuild_index_from_docs():
+    """Rebuild the index from DOCS_DIR with the current embedding model, or None."""
+    from llama_index.core import SimpleDirectoryReader, VectorStoreIndex
+
+    if not (os.path.isdir(DOCS_DIR) and os.listdir(DOCS_DIR)):
+        print(f"Cannot rebuild index: no documents in {DOCS_DIR}.")
+        return None
+    try:
+        documents = SimpleDirectoryReader(DOCS_DIR).load_data()
+        new_index = VectorStoreIndex.from_documents(documents, embed_model=embed_model)
+        new_index.storage_context.persist(persist_dir=INDEX_PERSIST_DIR)
+        print("Index rebuilt from docs and persisted.")
+        return new_index
+    except Exception as e:
+        print(f"Failed to rebuild index from docs: {e}")
+        return None
+
+
 def init_models_and_index():
     """
     Initialize embedding model, llm, and load index from disk (if exists).
+    An index built with a different embedding model (e.g. the old Gemini
+    3072-dim index) is detected by dimension mismatch and rebuilt from docs.
     Called once at startup.
     """
     global embed_model, llm, index
-    if not GOOGLE_API_KEY:
+    if not OPENROUTER_API_KEY:
         print("Skipping model initialization — no API key.")
         return
-    embed_model = GoogleGenAIEmbedding(
-        model_name=EMBED_MODEL_NAME,
-        embed_batch_size=100,
-        api_key=GOOGLE_API_KEY,
-    )
+    global retriever, reranker
+    embed_model = FastEmbedEmbedding(model_name=EMBED_MODEL_NAME)
+    reranker = retrieval.load_reranker()
 
     try:
-        llm = GoogleGenAI(
+        llm = OpenRouter(
             model=LLM_MODEL_NAME,
-            api_key=GOOGLE_API_KEY,
+            api_key=OPENROUTER_API_KEY,
+            max_tokens=1024,
         )
     except Exception as e:
         print(f"Failed to initialize LLM: {e}")
         llm = None
 
     if os.path.isdir(INDEX_PERSIST_DIR) and os.listdir(INDEX_PERSIST_DIR):
-        try:
-            storage_context = StorageContext.from_defaults(
-                persist_dir=INDEX_PERSIST_DIR
+        stored_dim = _stored_index_embedding_dim(INDEX_PERSIST_DIR)
+        model_dim = len(embed_model.get_text_embedding("dimension probe"))
+        if stored_dim is not None and stored_dim != model_dim:
+            print(
+                f"Persisted index embedding dim ({stored_dim}) does not match "
+                f"current model dim ({model_dim}); rebuilding from docs."
             )
-            index = load_index_from_storage(storage_context, embed_model=embed_model)
-            print("Index loaded from disk.")
-        except Exception as e:
-            print(f"Failed to load index from disk: {e}")
-            index = None
+            index = _rebuild_index_from_docs()
+        else:
+            try:
+                storage_context = StorageContext.from_defaults(
+                    persist_dir=INDEX_PERSIST_DIR
+                )
+                index = load_index_from_storage(storage_context, embed_model=embed_model)
+                print("Index loaded from disk.")
+            except Exception as e:
+                print(f"Failed to load index from disk: {e}")
+                index = _rebuild_index_from_docs()
     else:
-        print("No index on disk yet. Call /reindex to build it.")
-        index = None
+        print("No index on disk yet; trying to build from docs.")
+        index = _rebuild_index_from_docs()
+
+    if index is not None:
+        retriever = retrieval.build_hybrid_retriever(index)
 
 
 def init_sheets_client():
@@ -226,16 +284,79 @@ def health():
     return HealthResponse(status="ok", model_loaded=index is not None)
 
 
-def _build_query_engine(top_k: int = 5, streaming: bool = False):
-    return index.as_query_engine(
-        llm=llm,
-        similarity_top_k=top_k,
-        response_mode="compact",
-        streaming=streaming,
-        text_qa_template=PromptTemplate(
-            SYSTEM_PROMPT + "\n\nContext:\n{context_str}\n\nQuestion: {query_str}\nAnswer:"
-        ),
-    )
+QA_TEMPLATE = (
+    SYSTEM_PROMPT + "\n\nContext:\n{context_str}\n\nQuestion: {query_str}\nAnswer:"
+)
+
+CONDENSE_TEMPLATE = (
+    "Given the conversation below and a follow-up question, rephrase the "
+    "follow-up as a single standalone question about Rahul Krishnan. Return "
+    "only the rewritten question, nothing else.\n\n"
+    "Conversation:\n{history}\n\nFollow-up question: {question}\n\n"
+    "Standalone question:"
+)
+
+
+def _get_session_history(session_id: str | None) -> list[tuple[str, str]]:
+    if not session_id:
+        return []
+    now = time.time()
+    for sid in [s for s, data in _sessions.items() if now - data["ts"] > SESSION_TTL]:
+        del _sessions[sid]
+    session = _sessions.get(session_id)
+    return session["turns"] if session else []
+
+
+def _append_session_turn(session_id: str | None, question: str, answer: str) -> None:
+    if not session_id:
+        return
+    if session_id not in _sessions and len(_sessions) >= MAX_SESSIONS:
+        oldest = min(_sessions, key=lambda s: _sessions[s]["ts"])
+        del _sessions[oldest]
+    session = _sessions.setdefault(session_id, {"turns": [], "ts": 0})
+    session["turns"].append((question, answer))
+    session["turns"] = session["turns"][-MAX_HISTORY_TURNS:]
+    session["ts"] = time.time()
+
+
+def _condense_question(history: list[tuple[str, str]], question: str) -> str:
+    """Rewrite a follow-up question as standalone using the chat history, so
+    retrieval and caching work on the full meaning ('what did he do there?'
+    -> 'what did Rahul do at SAP?')."""
+    history_str = "\n".join(f"User: {q}\nAssistant: {a}" for q, a in history)
+    try:
+        condensed = str(
+            llm.complete(CONDENSE_TEMPLATE.format(history=history_str, question=question))
+        ).strip()
+        return condensed or question
+    except Exception as e:
+        print(f"Condense step failed ({e}); using original question.")
+        return question
+
+
+def _build_prompt(query_text: str, top_k: int) -> str:
+    """Hybrid retrieve (BM25 + vector fusion), rerank locally, build QA prompt."""
+    nodes = retrieval.retrieve(retriever, reranker, query_text, top_k)
+    context_str = "\n\n".join(n.get_content() for n in nodes)
+    return QA_TEMPLATE.format(context_str=context_str, query_str=query_text)
+
+
+def _complete_with_retry(prompt: str, attempts: int = 2, min_chars: int = 20) -> str:
+    """The free router occasionally lands on a model that returns a degenerate
+    non-answer (e.g. a bare moderation verdict). Retry once — a re-route
+    almost always picks a different model."""
+    answer = ""
+    for _ in range(attempts):
+        answer = str(llm.complete(prompt)).strip()
+        if len(answer) >= min_chars:
+            return answer
+    return answer
+
+
+def _stream_llm_tokens(prompt: str):
+    for chunk in llm.stream_complete(prompt):
+        if chunk.delta:
+            yield chunk.delta
 
 
 def _validate_query(request: QueryRequest, req: Request) -> tuple[str, str, int]:
@@ -255,17 +376,21 @@ def _validate_query(request: QueryRequest, req: Request) -> tuple[str, str, int]
 def query(request: QueryRequest, background_tasks: BackgroundTasks, req: Request):
     global _daily_count
     query_text, client_ip, top_k = _validate_query(request, req)
-    cached = get_cached_response(query_text)
-    if cached is not None:
-        return QueryResponse(query=query_text, answer=cached)
+    history = _get_session_history(request.session_id)
     try:
-        query_engine = _build_query_engine(top_k)
-        response = query_engine.query(query_text)
+        standalone = _condense_question(history, query_text) if history else query_text
+        cached = get_cached_response(standalone)
+        if cached is not None:
+            _append_session_turn(request.session_id, query_text, cached)
+            return QueryResponse(query=query_text, answer=cached)
+        answer = _complete_with_retry(_build_prompt(standalone, top_k))
         _daily_count += 1
-        answer = str(response)
-        set_cache(query_text, answer)
+        set_cache(standalone, answer)
+        _append_session_turn(request.session_id, query_text, answer)
         background_tasks.add_task(log_to_sheets, query_text, answer, client_ip)
         return QueryResponse(query=query_text, answer=answer)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -274,29 +399,40 @@ def query(request: QueryRequest, background_tasks: BackgroundTasks, req: Request
 def query_stream(request: QueryRequest, background_tasks: BackgroundTasks, req: Request):
     global _daily_count
     query_text, client_ip, top_k = _validate_query(request, req)
-
-    cached = get_cached_response(query_text)
-    if cached is not None:
-        def cached_gen():
-            yield f"data: {json.dumps({'token': cached})}\n\n"
-            yield "data: [DONE]\n\n"
-        return StreamingResponse(cached_gen(), media_type="text/event-stream")
+    history = _get_session_history(request.session_id)
 
     try:
-        query_engine = _build_query_engine(top_k, streaming=True)
-        streaming_response = query_engine.query(query_text)
+        standalone = _condense_question(history, query_text) if history else query_text
+        cached = get_cached_response(standalone)
+        if cached is not None:
+            _append_session_turn(request.session_id, query_text, cached)
+
+            def cached_gen():
+                yield f"data: {json.dumps({'token': cached})}\n\n"
+                yield "data: [DONE]\n\n"
+            return StreamingResponse(cached_gen(), media_type="text/event-stream")
+
+        token_stream = _stream_llm_tokens(_build_prompt(standalone, top_k))
         _daily_count += 1
 
         def token_generator():
             full_response = ""
-            for token in streaming_response.response_gen:
-                full_response += token
-                yield f"data: {json.dumps({'token': token})}\n\n"
+            try:
+                for token in token_stream:
+                    full_response += token
+                    yield f"data: {json.dumps({'token': token})}\n\n"
+            except Exception as e:
+                print(f"Stream interrupted: {e}")
+                yield f"data: {json.dumps({'error': 'stream interrupted'})}\n\n"
             yield "data: [DONE]\n\n"
-            set_cache(query_text, full_response)
-            background_tasks.add_task(log_to_sheets, query_text, full_response, client_ip)
+            if full_response:
+                set_cache(standalone, full_response)
+                _append_session_turn(request.session_id, query_text, full_response)
+                background_tasks.add_task(log_to_sheets, query_text, full_response, client_ip)
 
         return StreamingResponse(token_generator(), media_type="text/event-stream")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

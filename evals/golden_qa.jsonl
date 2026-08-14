@@ -1,0 +1,10 @@
+{"id": "skills", "question": "What are Rahul's skills?", "retrieval_keywords": ["Python", "FastAPI"], "expected_keywords": [["Python"], ["FastAPI", "LlamaIndex"]], "should_abstain": false}
+{"id": "education", "question": "What is Rahul studying and where?", "retrieval_keywords": ["Trier", "Data Science"], "expected_keywords": [["Trier"], ["Data Science"]], "should_abstain": false}
+{"id": "past-role", "question": "What did Rahul do before his Master's degree?", "retrieval_keywords": ["SAP"], "expected_keywords": [["SAP"]], "should_abstain": false}
+{"id": "main-project", "question": "Tell me about Rahul's resume Q&A project.", "retrieval_keywords": ["LlamaIndex", "RAG"], "expected_keywords": [["RAG", "retrieval"], ["LlamaIndex"]], "should_abstain": false}
+{"id": "deployment", "question": "How is the resume assistant deployed?", "retrieval_keywords": ["Docker", "GCP"], "expected_keywords": [["Docker", "container"], ["GCP", "Google Cloud"]], "should_abstain": false}
+{"id": "embeddings", "question": "What embedding technology does the project use?", "retrieval_keywords": ["fastembed"], "expected_keywords": [["fastembed", "bge"]], "should_abstain": false}
+{"id": "streaming", "question": "Does the API support streaming responses?", "retrieval_keywords": ["stream"], "expected_keywords": [["stream"]], "should_abstain": false}
+{"id": "website", "question": "Where is Rahul's portfolio website hosted?", "retrieval_keywords": ["rahul-krishnan.is-a.dev"], "expected_keywords": [["rahul-krishnan.is-a.dev", "GitHub Pages"]], "should_abstain": false}
+{"id": "abstain-salary", "question": "What is Rahul's salary?", "retrieval_keywords": [], "expected_keywords": [], "should_abstain": true}
+{"id": "abstain-address", "question": "What is Rahul's home address?", "retrieval_keywords": [], "expected_keywords": [], "should_abstain": true}
