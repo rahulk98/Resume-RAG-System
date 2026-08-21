@@ -76,7 +76,8 @@ gcloud secrets add-iam-policy-binding OPENROUTER_API_KEY \
 gcloud run deploy "$SERVICE" \
   --project="$PROJECT" --region="$REGION" \
   --image="$IMAGE" \
-  --memory=1Gi --cpu=1 \
+  --memory=2Gi --cpu=4 \
+  --set-env-vars="ONNX_THREADS=4" \
   --set-secrets="OPENROUTER_API_KEY=OPENROUTER_API_KEY:latest,SHEETS_JSON_KEY=sheet-json-key:latest" \
   --quiet
 

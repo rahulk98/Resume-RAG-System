@@ -57,8 +57,11 @@ INDEX_PERSIST_DIR = "./index"
 DOCS_DIR = "./docs"
 # Local ONNX embedding model (no API cost). Changing this requires rebuilding the index.
 EMBED_MODEL_NAME = os.getenv("EMBED_MODEL_NAME", "BAAI/bge-small-en-v1.5")
-# Free OpenRouter model; override with OPENROUTER_MODEL if this one is deprecated.
-LLM_MODEL_NAME = os.getenv("OPENROUTER_MODEL", "openrouter/free")
+# OpenRouter model; override with OPENROUTER_MODEL. A cheap, reliable paid model
+# with strong instruction-following/RAG grounding. The ":nitro" suffix routes to
+# the highest-throughput provider (measured ~0.3s TTFT vs ~0.5s unrouted). The old
+# "openrouter/free" auto-router frequently hung or returned an empty/truncated stream.
+LLM_MODEL_NAME = os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash-lite:nitro")
 
 SYSTEM_PROMPT = (
     "You are a helpful assistant that answers questions about Rahul Krishnan based on his resume, "
@@ -195,7 +198,9 @@ def init_models_and_index():
         print("Skipping model initialization — no API key.")
         return
     global retriever, reranker
-    embed_model = FastEmbedEmbedding(model_name=EMBED_MODEL_NAME)
+    embed_model = FastEmbedEmbedding(
+        model_name=EMBED_MODEL_NAME, threads=retrieval.ONNX_THREADS
+    )
     reranker = retrieval.load_reranker()
 
     try:
@@ -203,6 +208,9 @@ def init_models_and_index():
             model=LLM_MODEL_NAME,
             api_key=OPENROUTER_API_KEY,
             max_tokens=1024,
+            # Cap per-request wait so a hung upstream raises instead of blocking
+            # the whole stream indefinitely; the stream handler then falls back.
+            timeout=20,
         )
     except Exception as e:
         print(f"Failed to initialize LLM: {e}")
@@ -402,7 +410,9 @@ def query_stream(request: QueryRequest, background_tasks: BackgroundTasks, req: 
     history = _get_session_history(request.session_id)
 
     try:
+        t0 = time.time()
         standalone = _condense_question(history, query_text) if history else query_text
+        t_condense = time.time()
         cached = get_cached_response(standalone)
         if cached is not None:
             _append_session_turn(request.session_id, query_text, cached)
@@ -412,18 +422,47 @@ def query_stream(request: QueryRequest, background_tasks: BackgroundTasks, req: 
                 yield "data: [DONE]\n\n"
             return StreamingResponse(cached_gen(), media_type="text/event-stream")
 
-        token_stream = _stream_llm_tokens(_build_prompt(standalone, top_k))
+        prompt = _build_prompt(standalone, top_k)
+        t_retrieval = time.time()
+        print(
+            f"[timing] condense={t_condense - t0:.2f}s "
+            f"retrieval={t_retrieval - t_condense:.2f}s history={bool(history)}"
+        )
         _daily_count += 1
 
         def token_generator():
             full_response = ""
+            gen_start = time.time()
+            first_token_at = None
             try:
-                for token in token_stream:
+                for token in _stream_llm_tokens(prompt):
+                    if first_token_at is None:
+                        first_token_at = time.time()
+                        print(
+                            f"[timing] llm_ttft={first_token_at - gen_start:.2f}s "
+                            f"time_to_first_token_overall={first_token_at - t0:.2f}s"
+                        )
                     full_response += token
                     yield f"data: {json.dumps({'token': token})}\n\n"
             except Exception as e:
                 print(f"Stream interrupted: {e}")
-                yield f"data: {json.dumps({'error': 'stream interrupted'})}\n\n"
+
+            # The free model intermittently yields an empty stream (hang, rate
+            # limit, or moderation refusal), which the client surfaces as
+            # "Generation stopped". If nothing streamed, fall back to the
+            # non-streaming retry path, which re-routes and returns a real answer.
+            if not full_response.strip():
+                try:
+                    fallback = _complete_with_retry(prompt, attempts=1).strip()
+                except Exception as e:
+                    print(f"Fallback completion failed: {e}")
+                    fallback = ""
+                if fallback:
+                    full_response = fallback
+                    yield f"data: {json.dumps({'token': fallback})}\n\n"
+                else:
+                    yield f"data: {json.dumps({'error': 'The model is temporarily unavailable. Please try again.'})}\n\n"
+
             yield "data: [DONE]\n\n"
             if full_response:
                 set_cache(standalone, full_response)

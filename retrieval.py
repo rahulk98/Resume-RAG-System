@@ -10,8 +10,15 @@ from llama_index.core.llms import MockLLM
 from llama_index.core.retrievers import QueryFusionRetriever
 
 RERANK_MODEL_NAME = os.getenv("RERANK_MODEL_NAME", "Xenova/ms-marco-MiniLM-L-6-v2")
-# candidates fetched per retriever before fusion + reranking narrows them down
-CANDIDATE_POOL = 8
+# ONNX intra-op threads. On Cloud Run (cpu=1) onnxruntime otherwise spawns one
+# thread per HOST core and thrashes on the single allocated vCPU, turning a
+# sub-second rerank into ~8s. Pin it to the CPU allocation (override per --cpu).
+ONNX_THREADS = int(os.getenv("ONNX_THREADS", "1"))
+# Candidates fetched per retriever before fusion + reranking narrows them down.
+# Kept generous: the corpus is small (~50 nodes) and some key docs (e.g. the MSc
+# thesis) are a single chunk, so a small pool dropped them before the reranker
+# ever saw them. The cross-encoder rerank does the real precision work.
+CANDIDATE_POOL = 20
 
 
 def build_hybrid_retriever(index, candidate_pool: int = CANDIDATE_POOL):
@@ -42,7 +49,7 @@ def load_reranker():
     try:
         from fastembed.rerank.cross_encoder import TextCrossEncoder
 
-        return TextCrossEncoder(model_name=RERANK_MODEL_NAME)
+        return TextCrossEncoder(model_name=RERANK_MODEL_NAME, threads=ONNX_THREADS)
     except Exception as e:
         print(f"Reranker unavailable ({e}); skipping rerank stage.")
         return None
