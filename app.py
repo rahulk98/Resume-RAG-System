@@ -38,6 +38,8 @@ app = FastAPI(title="RAG Resume API", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
+        "https://rahulkrishnan.me",
+        "https://www.rahulkrishnan.me",
         "https://rahul-krishnan.is-a.dev",
         "https://rahulk98.github.io",
         "http://localhost:8001",
