@@ -18,7 +18,7 @@ Migrated off Google Gemini to OpenRouter + local embeddings in Aug 2026.
 - **Multi-turn**: optional `session_id` on `/query` condenses follow-up questions.
 - **Logging**: Google Sheets (gspread) with IP geolocation, fire-and-forget via
   BackgroundTasks.
-- **Deployment**: Docker image on GCP Cloud Run.
+- **Deployment**: Docker container on personal-box (VPS), behind Caddy at https://rag.rahulkrishnan.me.
 
 ## Key Files
 - `app.py` - API server (`/health`, `/query`, `/query/stream`)
@@ -27,7 +27,7 @@ Migrated off Google Gemini to OpenRouter + local embeddings in Aug 2026.
 - `check_index.py` - build-time guard: fails if the shipped index dim != the embedding model
 - `evals/` - offline retrieval eval harness (`run_eval.py`, `golden_qa.jsonl`)
 - `tests/` - pytest suite (LLM mocked, embeddings real); `pytest -m live` hits real OpenRouter
-- `deploy.sh` - one command: reindex, build+push amd64, deploy to Cloud Run, smoke test
+- `deploy.sh` - one command: reindex, build+push amd64, restart on personal-box, smoke test
 - `DOCKERFILE` - uppercase filename; use `docker build -f DOCKERFILE`
 - `docs/` - **symlink** to `~/Job Applications/Personal Details/` (source of truth for latest content); not committed
 - `index/` - persisted vector index (not committed)
@@ -41,19 +41,13 @@ Migrated off Google Gemini to OpenRouter + local embeddings in Aug 2026.
 
 ## Deployment
 - **Docker image**: `docker.io/rahulk98/resume-rag-system` (versioned tags, never `latest`)
-- **Cloud Run**: `resume-rag-system` in `europe-west1`, project `gen-lang-client-0523095196`
-- **Cloud Run URL**: https://resume-rag-system-312008307798.europe-west1.run.app
-- **Secrets** (GCP Secret Manager): `OPENROUTER_API_KEY`, `sheet-json-key` (mapped to `SHEETS_JSON_KEY`)
-- **Memory**: MUST be 2Gi. The local ONNX models push startup to ~560 MiB, and at
-  request time (embedding + cross-encoder rerank + LLM client) usage exceeds 1Gi
-  (~1.1-1.2 GiB observed), so a 1Gi limit OOMs mid-request and manifests as
-  "Generation stopped" on the site. `deploy.sh` sets `--memory=2Gi`.
-- **CPU**: `deploy.sh` sets `--cpu=4` with `ONNX_THREADS=4`. The cross-encoder
-  reranker is CPU-bound; on 1 vCPU retrieval took ~7-8s (dominating latency), on
-  4 vCPU ~2.5s. `ONNX_THREADS` must track `--cpu` (onnxruntime otherwise spawns
-  one thread per host core and thrashes the throttled allocation). Both CPU and
-  memory bill only during request handling and stay within Cloud Run's free tier
-  at personal-site traffic.
+- **Host**: `personal-box` (public IP 23.95.32.131, also on Tailscale), compose stack in
+  `/opt/web` (`caddy`, `rag`, `umami`, `umami-db`). The running tag is `RAG_TAG` in
+  `/opt/web/.env`. Caddy serves https://rag.rahulkrishnan.me and auto-renews TLS.
+- **Secrets**: `/opt/web/rag.env` on the box (`OPENROUTER_API_KEY`, `SHEETS_JSON_KEY`).
+  Originals stay in GCP Secret Manager (`OPENROUTER_API_KEY`, `sheet-json-key`).
+- **Resources**: the box has 2 vCPU, 2.9 GiB RAM + 2 GiB swap; compose sets
+  `ONNX_THREADS=2` to match the cores. Request-time memory peaks around 1.1-1.2 GiB.
 - **Google Sheet ID**: `1P3dd_kTPb9NFqn6SZ1kIpaJ0R8_9Cz6fJ0akZhzym5k`
 
 ## Container runtime
@@ -62,20 +56,16 @@ Migrated off Google Gemini to OpenRouter + local embeddings in Aug 2026.
   (idempotent; `docker info` to verify). `colima stop` when done if desired.
 
 ## Workflow (one command)
-Run `./deploy.sh`. It pre-checks that the OpenRouter secret has a version, confirms
-the `docs/` symlink, rebuilds and validates the index, ensures colima and a buildx
-builder, cross-builds `linux/amd64` and pushes with a unique `v<date-time>` tag,
-grants the runtime service account access to the secret, deploys with the correct
-secrets, and smoke-tests `/health`.
+Run `./deploy.sh`. It checks that `rag.env` on the box holds the OpenRouter key,
+confirms the `docs/` symlink, rebuilds and validates the index, ensures colima and a
+buildx builder, cross-builds `linux/amd64` and pushes with a unique `v<date-time>` tag,
+sets `RAG_TAG` on the box, pulls and restarts the `rag` service, and smoke-tests `/health`.
 - To add or update source docs, edit files in `~/Job Applications/Personal Details/`
   (the symlink target). They flow into the index on the next `deploy.sh` run.
-- The Claude Code auto-mode classifier blocks the agent from running
-  `gcloud run deploy` and `gcloud secrets delete`. Run `deploy.sh` via `!` in the
-  prompt, or run it yourself.
 
-### Cloud Run image gotcha
+### amd64 image gotcha
 A plain `docker build` under Colima on Apple Silicon produces a `linux/arm64` OCI
-image index with an attestation manifest that Cloud Run rejects
+image index with an attestation manifest that won't run on the amd64 box (Cloud Run also rejected it)
 (`manifest type 'application/vnd.oci.image.index.v1+json' must support amd64/linux`).
 `deploy.sh` cross-builds amd64 with `--provenance=false --sbom=false` and
 `oci-mediatypes=false`, yielding an `application/vnd.docker.distribution.manifest.v2+json`

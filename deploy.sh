@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
 #
-# Reindex -> build+push image -> deploy to Cloud Run, in one shot.
+# Reindex -> build+push image -> deploy to personal-box, in one shot.
 #
 # Pulls the latest documents from the canonical source, rebuilds the local
-# vector index, builds a linux/amd64 image (Cloud Run compatible), pushes it to
-# Docker Hub with a unique timestamped tag, and redeploys the Cloud Run service
-# with the correct secrets. Safe to re-run; each run produces a new image tag.
+# vector index, builds a linux/amd64 image, pushes it to Docker Hub with a
+# unique timestamped tag, and restarts the rag service in the /opt/web compose
+# stack on personal-box (secrets live in /opt/web/rag.env there). Safe to
+# re-run; each run produces a new image tag.
 #
 # Usage:  ./deploy.sh
 #
 set -euo pipefail
 
 # --- config ---------------------------------------------------------------
-PROJECT="gen-lang-client-0523095196"
-REGION="europe-west1"
-SERVICE="resume-rag-system"
+HOST="personal-box"
+STACK="/opt/web"
+URL="https://rag.rahulkrishnan.me"
 IMAGE_REPO="rahulk98/resume-rag-system"
 DOCS_SRC="$HOME/Job Applications/Personal Details"   # canonical, latest info
 BUILDER="rag-builder"
-RUNTIME_SA="312008307798-compute@developer.gserviceaccount.com"
 TAG="v$(date +%Y-%m-%d-%H%M)"
 IMAGE="docker.io/${IMAGE_REPO}:${TAG}"
 
@@ -26,11 +26,9 @@ cd "$(dirname "$0")"
 
 # --- 0/6 pre-checks -------------------------------------------------------
 echo "==> 0/6 Pre-checks"
-# The OpenRouter secret must already hold the key, or the deploy will fail.
-if ! gcloud secrets versions list OPENROUTER_API_KEY --project="$PROJECT" \
-      --format="value(name)" 2>/dev/null | grep -q .; then
-  echo "ERROR: secret OPENROUTER_API_KEY has no enabled version. Add the key first:"
-  echo "  https://console.cloud.google.com/security/secret-manager/secret/OPENROUTER_API_KEY/versions?project=${PROJECT}"
+# The box must be reachable and already hold the runtime secrets.
+if ! ssh "$HOST" "grep -q '^OPENROUTER_API_KEY=' $STACK/rag.env"; then
+  echo "ERROR: $HOST:$STACK/rag.env is missing or has no OPENROUTER_API_KEY."
   exit 1
 fi
 
@@ -58,7 +56,7 @@ echo "==> 4/6 Ensure buildx builder"
 docker buildx inspect "$BUILDER" >/dev/null 2>&1 || \
   docker buildx create --name "$BUILDER" --driver docker-container --bootstrap >/dev/null
 
-# --- 5/6 build + push (amd64, Docker v2 manifest for Cloud Run) ------------
+# --- 5/6 build + push (amd64, Docker v2 manifest) -------------------------
 echo "==> 5/6 Build + push: $IMAGE"
 docker buildx build --builder "$BUILDER" --platform linux/amd64 \
   --provenance=false --sbom=false \
@@ -67,25 +65,14 @@ docker buildx build --builder "$BUILDER" --platform linux/amd64 \
 echo "    manifest: $(docker buildx imagetools inspect "${IMAGE_REPO}:${TAG}" | grep -i MediaType | head -1)"
 
 # --- 6/6 deploy -----------------------------------------------------------
-echo "==> 6/6 Deploy to Cloud Run"
-# Grant the runtime SA read access to the OpenRouter secret (idempotent).
-gcloud secrets add-iam-policy-binding OPENROUTER_API_KEY \
-  --project="$PROJECT" --member="serviceAccount:${RUNTIME_SA}" \
-  --role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true
-
-gcloud run deploy "$SERVICE" \
-  --project="$PROJECT" --region="$REGION" \
-  --image="$IMAGE" \
-  --memory=2Gi --cpu=4 \
-  --set-env-vars="ONNX_THREADS=4" \
-  --set-secrets="OPENROUTER_API_KEY=OPENROUTER_API_KEY:latest,SHEETS_JSON_KEY=sheet-json-key:latest" \
-  --quiet
-
-URL=$(gcloud run services describe "$SERVICE" --project="$PROJECT" --region="$REGION" \
-        --format="value(status.url)")
+echo "==> 6/6 Deploy to $HOST"
+ssh "$HOST" "cd $STACK && sed -i 's/^RAG_TAG=.*/RAG_TAG=${TAG}/' .env && docker compose pull -q rag && docker compose up -d rag"
 echo "Deployed: $IMAGE"
-echo "URL:      $URL"
 
 # --- smoke test -----------------------------------------------------------
 echo "==> Smoke test /health"
-curl -fsS "$URL/health" && echo "  <- OK" || echo "  <- health check FAILED"
+for _ in $(seq 1 30); do
+  curl -fsS "$URL/health" 2>/dev/null && { echo "  <- OK"; exit 0; }
+  sleep 2
+done
+echo "  <- health check FAILED"; exit 1
