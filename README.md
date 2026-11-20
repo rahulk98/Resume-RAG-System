@@ -3,10 +3,10 @@
 ![CI](https://github.com/rahulk98/Resume-RAG-System/actions/workflows/ci.yml/badge.svg)
 
 ### Live
-Hosted and running at [rahul-krishnan.is-a.dev](https://rahul-krishnan.is-a.dev).
+Hosted and running at [rahulkrishnan.me](https://rahulkrishnan.me).
 
 ### Overview
-Retrieval-Augmented Generation (RAG) API that indexes documents in `docs/` and answers questions using LlamaIndex. The LLM runs on OpenRouter's free-model router (`openrouter/free`) and everything else runs locally — so there are no per-query API charges. FastAPI provides `/health`, `/query`, and `/query/stream` endpoints. Containerized with Docker and deployed as an API on GCP Free tier.
+Retrieval-Augmented Generation (RAG) API that indexes documents in `docs/` and answers questions using LlamaIndex. The LLM runs on OpenRouter (`google/gemma-4-31b-it`) and everything else runs locally. FastAPI provides `/health`, `/query`, and `/query/stream` endpoints. Containerized with Docker and deployed as an API on GCP Free tier.
 
 **Pipeline highlights**
 - **Hybrid retrieval**: BM25 keyword search fused with vector search (reciprocal rank fusion), then reranked by a local ONNX cross-encoder (`Xenova/ms-marco-MiniLM-L-6-v2`) — better recall than embeddings alone, still zero API cost.
@@ -19,7 +19,7 @@ Retrieval-Augmented Generation (RAG) API that indexes documents in `docs/` and a
 ### Prerequisites
 - **Python**: 3.12+
 - **Environment**: `OPENROUTER_API_KEY` set (in shell or `.env`) — get a free key at [openrouter.ai](https://openrouter.ai)
-  - Optional: `OPENROUTER_MODEL` to pin a specific model (default `openrouter/free`, which auto-routes to an available free model). Note: do **not** use `openrouter/auto:free` — it does not restrict routing to free models and can incur charges.
+  - Optional: `OPENROUTER_MODEL` to pin a different model (default `google/gemma-4-31b-it`). If the account enforces zero data retention, the model needs ZDR endpoints.
   - Optional: `EMBED_MODEL_NAME` to change the local embedding model (default `BAAI/bge-small-en-v1.5`). Changing it requires rebuilding the index.
   - Optional Sheets logging: set `SHEETS_JSON_KEY` (service-account JSON)
 

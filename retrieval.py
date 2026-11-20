@@ -19,6 +19,10 @@ ONNX_THREADS = int(os.getenv("ONNX_THREADS", "1"))
 # thesis) are a single chunk, so a small pool dropped them before the reranker
 # ever saw them. The cross-encoder rerank does the real precision work.
 CANDIDATE_POOL = 20
+# Only the top fused candidates go through the cross-encoder. Each pair fills
+# the model's 512-token input, so on the 2-vCPU personal-box reranking 20 took
+# ~4s and 10 takes ~2s, with the same top-5 on 28 of 30 sampled slots.
+RERANK_POOL = int(os.getenv("RERANK_POOL", "10"))
 
 
 def build_hybrid_retriever(index, candidate_pool: int = CANDIDATE_POOL):
@@ -59,6 +63,7 @@ def rerank_nodes(reranker, query_text: str, nodes: list, top_k: int) -> list:
     """Order retrieved nodes by cross-encoder relevance and keep the top_k."""
     if reranker is None or not nodes:
         return nodes[:top_k]
+    nodes = nodes[:RERANK_POOL]
     scores = list(reranker.rerank(query_text, [n.get_content() for n in nodes]))
     ranked = sorted(zip(nodes, scores), key=lambda pair: pair[1], reverse=True)
     return [node for node, _ in ranked[:top_k]]

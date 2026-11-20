@@ -59,11 +59,7 @@ INDEX_PERSIST_DIR = "./index"
 DOCS_DIR = "./docs"
 # Local ONNX embedding model (no API cost). Changing this requires rebuilding the index.
 EMBED_MODEL_NAME = os.getenv("EMBED_MODEL_NAME", "BAAI/bge-small-en-v1.5")
-# OpenRouter model; override with OPENROUTER_MODEL. A cheap, reliable paid model
-# with strong instruction-following/RAG grounding. The ":nitro" suffix routes to
-# the highest-throughput provider (measured ~0.3s TTFT vs ~0.5s unrouted). The old
-# "openrouter/free" auto-router frequently hung or returned an empty/truncated stream.
-LLM_MODEL_NAME = os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash-lite:nitro")
+LLM_MODEL_NAME = os.getenv("OPENROUTER_MODEL", "google/gemma-4-31b-it")
 
 SYSTEM_PROMPT = (
     "You are a helpful assistant that answers questions about Rahul Krishnan based on his resume, "

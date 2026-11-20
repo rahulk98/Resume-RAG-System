@@ -5,6 +5,6 @@
 {"id": "deployment", "question": "How is the resume assistant deployed?", "retrieval_keywords": ["Docker", "GCP"], "expected_keywords": [["Docker", "container"], ["GCP", "Google Cloud"]], "should_abstain": false}
 {"id": "embeddings", "question": "What embedding technology does the project use?", "retrieval_keywords": ["fastembed"], "expected_keywords": [["fastembed", "bge"]], "should_abstain": false}
 {"id": "streaming", "question": "Does the API support streaming responses?", "retrieval_keywords": ["stream"], "expected_keywords": [["stream"]], "should_abstain": false}
-{"id": "website", "question": "Where is Rahul's portfolio website hosted?", "retrieval_keywords": ["rahul-krishnan.is-a.dev"], "expected_keywords": [["rahul-krishnan.is-a.dev", "GitHub Pages"]], "should_abstain": false}
+{"id": "website", "question": "Where is Rahul's portfolio website hosted?", "retrieval_keywords": ["rahulkrishnan.me"], "expected_keywords": [["rahulkrishnan.me", "GitHub Pages"]], "should_abstain": false}
 {"id": "abstain-salary", "question": "What is Rahul's salary?", "retrieval_keywords": [], "expected_keywords": [], "should_abstain": true}
 {"id": "abstain-address", "question": "What is Rahul's home address?", "retrieval_keywords": [], "expected_keywords": [], "should_abstain": true}

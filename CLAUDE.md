@@ -9,8 +9,9 @@ Migrated off Google Gemini to OpenRouter + local embeddings in Aug 2026.
 - **Framework**: FastAPI with Uvicorn
 - **Embeddings**: local ONNX `BAAI/bge-small-en-v1.5` (384-dim) via `fastembed`
   (llama-index-embeddings-fastembed). Runs in-process, no API cost.
-- **LLM**: OpenRouter free models via `llama-index-llms-openrouter` (default
-  `openrouter/free`, override with `OPENROUTER_MODEL`).
+- **LLM**: OpenRouter via `llama-index-llms-openrouter` (default
+  `google/gemma-4-31b-it`, override with `OPENROUTER_MODEL`). The account enforces
+  zero data retention, so a model needs ZDR endpoints (`gemini-2.5-flash-lite` has none).
 - **Retrieval**: hybrid BM25 + vector fusion (reciprocal rank), reranked by a
   local ONNX cross-encoder (`Xenova/ms-marco-MiniLM-L-6-v2`). See `retrieval.py`.
 - **Index**: LlamaIndex VectorStoreIndex, persisted to `./index/`, baked into the
@@ -29,12 +30,12 @@ Migrated off Google Gemini to OpenRouter + local embeddings in Aug 2026.
 - `tests/` - pytest suite (LLM mocked, embeddings real); `pytest -m live` hits real OpenRouter
 - `deploy.sh` - one command: reindex, build+push amd64, restart on personal-box, smoke test
 - `DOCKERFILE` - uppercase filename; use `docker build -f DOCKERFILE`
-- `docs/` - **symlink** to `~/Job Applications/Personal Details/` (source of truth for latest content); not committed
+- `docs/` - **symlink** to `~/Personal-Details/` (git: rahulk98/Personal-Details) (source of truth for latest content); not committed
 - `index/` - persisted vector index (not committed)
 
 ## Environment Variables
 - `OPENROUTER_API_KEY` - required for LLM queries
-- `OPENROUTER_MODEL` - optional, default `openrouter/free`
+- `OPENROUTER_MODEL` - optional, default `google/gemma-4-31b-it` (must have ZDR endpoints)
 - `EMBED_MODEL_NAME` - optional, default `BAAI/bge-small-en-v1.5` (changing it requires rebuilding the index)
 - `SHEETS_JSON_KEY` - Google service account JSON (inline, single-line) for Sheets logging
 - `PORT` - optional, default 8000
@@ -60,7 +61,7 @@ Run `./deploy.sh`. It checks that `rag.env` on the box holds the OpenRouter key,
 confirms the `docs/` symlink, rebuilds and validates the index, ensures colima and a
 buildx builder, cross-builds `linux/amd64` and pushes with a unique `v<date-time>` tag,
 sets `RAG_TAG` on the box, pulls and restarts the `rag` service, and smoke-tests `/health`.
-- To add or update source docs, edit files in `~/Job Applications/Personal Details/`
+- To add or update source docs, edit files in `~/Personal-Details/` (git: rahulk98/Personal-Details)
   (the symlink target). They flow into the index on the next `deploy.sh` run.
 
 ### amd64 image gotcha

@@ -19,4 +19,4 @@ Former SAP Developer now pursuing a Data Science Master's degree at the Universi
 ## Links
 - GitHub: https://github.com/rahulk98
 - LinkedIn: https://linkedin.com/in/rahulk98
-- Website: https://rahul-krishnan.is-a.dev
+- Website: https://rahulkrishnan.me
