@@ -17,8 +17,9 @@ Migrated off Google Gemini to OpenRouter + local embeddings in Aug 2026.
 - **Index**: LlamaIndex VectorStoreIndex, persisted to `./index/`, baked into the
   Docker image at build time.
 - **Multi-turn**: optional `session_id` on `/query` condenses follow-up questions.
-- **Logging**: Google Sheets (gspread) with IP geolocation, fire-and-forget via
-  BackgroundTasks.
+- **Privacy**: questions, answers and IP addresses stay in memory only and expire
+  (`purge_expired()`). The site's privacy policy promises this, so do not add logging
+  of them without changing the policy first.
 - **Deployment**: Docker container on personal-box (VPS), behind Caddy at https://rag.rahulkrishnan.me.
 
 ## Key Files
@@ -37,7 +38,6 @@ Migrated off Google Gemini to OpenRouter + local embeddings in Aug 2026.
 - `OPENROUTER_API_KEY` - required for LLM queries
 - `OPENROUTER_MODEL` - optional, default `google/gemma-4-31b-it` (must have ZDR endpoints)
 - `EMBED_MODEL_NAME` - optional, default `BAAI/bge-small-en-v1.5` (changing it requires rebuilding the index)
-- `SHEETS_JSON_KEY` - Google service account JSON (inline, single-line) for Sheets logging
 - `PORT` - optional, default 8000
 
 ## Deployment
@@ -45,11 +45,10 @@ Migrated off Google Gemini to OpenRouter + local embeddings in Aug 2026.
 - **Host**: `personal-box` (public IP 23.95.32.131, also on Tailscale), compose stack in
   `/opt/web` (`caddy`, `rag`, `umami`, `umami-db`). The running tag is `RAG_TAG` in
   `/opt/web/.env`. Caddy serves https://rag.rahulkrishnan.me and auto-renews TLS.
-- **Secrets**: `/opt/web/rag.env` on the box (`OPENROUTER_API_KEY`, `SHEETS_JSON_KEY`).
-  Originals stay in GCP Secret Manager (`OPENROUTER_API_KEY`, `sheet-json-key`).
+- **Secrets**: `/opt/web/rag.env` on the box (`OPENROUTER_API_KEY`).
+  The original stays in GCP Secret Manager.
 - **Resources**: the box has 2 vCPU, 2.9 GiB RAM + 2 GiB swap; compose sets
   `ONNX_THREADS=2` to match the cores. Request-time memory peaks around 1.1-1.2 GiB.
-- **Google Sheet ID**: `1P3dd_kTPb9NFqn6SZ1kIpaJ0R8_9Cz6fJ0akZhzym5k`
 
 ## Container runtime
 - This machine does NOT run Docker Desktop. The runtime is **Colima** (`/opt/homebrew/bin/colima`).

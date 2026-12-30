@@ -244,7 +244,18 @@ def test_session_history_capped(client):
 def test_expired_session_forgotten(client):
     client.post("/query", json={"query": "Old question", "session_id": "expiring"})
     app_module._sessions["expiring"]["ts"] -= app_module.SESSION_TTL + 1
+    app_module.purge_expired()
     assert app_module._get_session_history("expiring") == []
+
+
+def test_expired_ip_and_answer_are_dropped(client):
+    client.post("/query", json={"query": "Old question"}, headers={"X-Forwarded-For": "203.0.113.7"})
+    app_module._rate_store["203.0.113.7"][-1] -= app_module.RATE_WINDOW + 1
+    answer, ts = app_module._query_cache["old question"]
+    app_module._query_cache["old question"] = (answer, ts - app_module.CACHE_TTL - 1)
+    client.post("/query", json={"query": "New question"})
+    assert "203.0.113.7" not in app_module._rate_store
+    assert "old question" not in app_module._query_cache
 
 
 def test_hybrid_retrieval_finds_keyword_and_semantic_matches(hybrid_retriever):

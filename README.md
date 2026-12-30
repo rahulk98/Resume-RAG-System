@@ -14,14 +14,13 @@ Retrieval-Augmented Generation (RAG) API that indexes documents in `docs/` and a
 - **Multi-turn chat**: pass a `session_id` and follow-up questions are condensed into standalone queries using conversation history ("what did he do there?" → "what did Rahul do at SAP?").
 - **Degenerate-answer guard**: the free router occasionally returns a junk response; answers are validated and retried on a re-routed model.
 - **Evaluated**: a golden Q&A set gates retrieval quality in CI (offline) and scores answer faithfulness with an LLM judge (live) — see `evals/`.
-- **Production hardening**: per-IP rate limiting, daily quota, response caching, SSE streaming, query logging.
+- **Production hardening**: per-IP rate limiting, daily quota, response caching, SSE streaming. Questions and IP addresses are never written to disk.
 
 ### Prerequisites
 - **Python**: 3.12+
 - **Environment**: `OPENROUTER_API_KEY` set (in shell or `.env`) — get a free key at [openrouter.ai](https://openrouter.ai)
   - Optional: `OPENROUTER_MODEL` to pin a different model (default `google/gemma-4-31b-it`). If the account enforces zero data retention, the model needs ZDR endpoints.
   - Optional: `EMBED_MODEL_NAME` to change the local embedding model (default `BAAI/bge-small-en-v1.5`). Changing it requires rebuilding the index.
-  - Optional Sheets logging: set `SHEETS_JSON_KEY` (service-account JSON)
 
 > **Migrating from the Gemini version?** The embedding model changed (3072-dim Gemini → 384-dim local BGE), so the old persisted index is incompatible. Rebuild it once with `python build_index.py` (no API key needed — embeddings run locally). Safety nets: the Docker build fails fast if the shipped index doesn't match the embedding model (`check_index.py`), and at startup the app rebuilds a mismatched index from `docs/` when that folder is present. Raw documents are never copied into the Docker image.
 

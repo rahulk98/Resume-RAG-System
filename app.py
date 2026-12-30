@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Request
+from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
 from typing import Optional
 import os
@@ -16,20 +16,13 @@ from contextlib import asynccontextmanager
 import uvicorn
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-import gspread
-from google.oauth2.service_account import Credentials
-import httpx
 
 load_dotenv()
-
-
-SHEET_ID = "1P3dd_kTPb9NFqn6SZ1kIpaJ0R8_9Cz6fJ0akZhzym5k"
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_models_and_index()
-    init_sheets_client()
     yield
 
 
@@ -73,7 +66,6 @@ SYSTEM_PROMPT = (
 index = None
 embed_model = None
 llm = None
-sheets_worksheet = None
 retriever = None
 reranker = None
 
@@ -100,7 +92,19 @@ MAX_HISTORY_TURNS = 10  # question+answer pairs kept per session
 
 
 
+def purge_expired() -> None:
+    """Drop expired IPs, cached answers and chats, as the privacy policy promises."""
+    now = time.time()
+    for ip in [i for i, times in list(_rate_store.items()) if not times or now - times[-1] >= RATE_WINDOW]:
+        _rate_store.pop(ip, None)
+    for key in [k for k, (_, ts) in list(_query_cache.items()) if now - ts >= CACHE_TTL]:
+        _query_cache.pop(key, None)
+    for sid in [s for s, data in list(_sessions.items()) if now - data["ts"] > SESSION_TTL]:
+        _sessions.pop(sid, None)
+
+
 def check_rate_limit(ip: str) -> None:
+    purge_expired()
     now = time.time()
     _rate_store[ip] = [t for t in _rate_store[ip] if now - t < RATE_WINDOW]
     if len(_rate_store[ip]) >= RATE_LIMIT:
@@ -241,50 +245,6 @@ def init_models_and_index():
         retriever = retrieval.build_hybrid_retriever(index)
 
 
-def init_sheets_client():
-    """Initialize Google Sheets client from SHEETS_JSON_KEY env var."""
-    global sheets_worksheet
-    sheets_json = os.getenv("SHEETS_JSON_KEY")
-    if not sheets_json:
-        print("SHEETS_JSON_KEY not set; skipping Sheets initialization.")
-        sheets_worksheet = None
-        return
-    try:
-        creds_info = json.loads(sheets_json)
-        scopes = ["https://www.googleapis.com/auth/spreadsheets"]
-        creds = Credentials.from_service_account_info(creds_info, scopes=scopes)
-        gc = gspread.authorize(creds)
-        sheets_worksheet = gc.open_by_key(SHEET_ID).sheet1
-        print("Google Sheets client initialized.")
-    except Exception as e:
-        print(f"Failed to initialize Sheets client: {e}")
-        sheets_worksheet = None
-
-
-def get_country_from_ip(ip: str) -> str:
-    try:
-        resp = httpx.get(f"http://ip-api.com/json/{ip}?fields=country", timeout=3)
-        if resp.status_code == 200:
-            return resp.json().get("country", "Unknown")
-    except Exception:
-        pass
-    return "Unknown"
-
-
-def log_to_sheets(query_text: str, response_text: str, client_ip: str) -> None:
-    try:
-        if sheets_worksheet is None:
-            return
-        country = get_country_from_ip(client_ip)
-        timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-        sheets_worksheet.append_row(
-            [timestamp, query_text, response_text, country],
-            value_input_option="USER_ENTERED",
-        )
-    except Exception as e:
-        print(f"Sheets log insert failed: {e}")
-
-
 @app.get("/health", response_model=HealthResponse)
 def health():
     return HealthResponse(status="ok", model_loaded=index is not None)
@@ -306,9 +266,6 @@ CONDENSE_TEMPLATE = (
 def _get_session_history(session_id: str | None) -> list[tuple[str, str]]:
     if not session_id:
         return []
-    now = time.time()
-    for sid in [s for s, data in _sessions.items() if now - data["ts"] > SESSION_TTL]:
-        del _sessions[sid]
     session = _sessions.get(session_id)
     return session["turns"] if session else []
 
@@ -365,8 +322,8 @@ def _stream_llm_tokens(prompt: str):
             yield chunk.delta
 
 
-def _validate_query(request: QueryRequest, req: Request) -> tuple[str, str, int]:
-    """Common validation for query endpoints. Returns (query_text, client_ip, top_k)."""
+def _validate_query(request: QueryRequest, req: Request) -> tuple[str, int]:
+    """Common validation for query endpoints. Returns (query_text, top_k)."""
     client_ip = req.headers.get("X-Forwarded-For", req.client.host or "").split(",")[0].strip()
     check_rate_limit(client_ip)
     check_daily_limit()
@@ -375,13 +332,13 @@ def _validate_query(request: QueryRequest, req: Request) -> tuple[str, str, int]
         raise HTTPException(status_code=500, detail="Index not built yet. Call /reindex first.")
     if not query_text:
         raise HTTPException(status_code=400, detail="Query text is required.")
-    return query_text, client_ip, request.top_k or 5
+    return query_text, request.top_k or 5
 
 
 @app.post("/query", response_model=QueryResponse)
-def query(request: QueryRequest, background_tasks: BackgroundTasks, req: Request):
+def query(request: QueryRequest, req: Request):
     global _daily_count
-    query_text, client_ip, top_k = _validate_query(request, req)
+    query_text, top_k = _validate_query(request, req)
     history = _get_session_history(request.session_id)
     try:
         standalone = _condense_question(history, query_text) if history else query_text
@@ -393,7 +350,6 @@ def query(request: QueryRequest, background_tasks: BackgroundTasks, req: Request
         _daily_count += 1
         set_cache(standalone, answer)
         _append_session_turn(request.session_id, query_text, answer)
-        background_tasks.add_task(log_to_sheets, query_text, answer, client_ip)
         return QueryResponse(query=query_text, answer=answer)
     except HTTPException:
         raise
@@ -402,9 +358,9 @@ def query(request: QueryRequest, background_tasks: BackgroundTasks, req: Request
 
 
 @app.post("/query/stream")
-def query_stream(request: QueryRequest, background_tasks: BackgroundTasks, req: Request):
+def query_stream(request: QueryRequest, req: Request):
     global _daily_count
-    query_text, client_ip, top_k = _validate_query(request, req)
+    query_text, top_k = _validate_query(request, req)
     history = _get_session_history(request.session_id)
 
     try:
@@ -465,7 +421,6 @@ def query_stream(request: QueryRequest, background_tasks: BackgroundTasks, req: 
             if full_response:
                 set_cache(standalone, full_response)
                 _append_session_turn(request.session_id, query_text, full_response)
-                background_tasks.add_task(log_to_sheets, query_text, full_response, client_ip)
 
         return StreamingResponse(token_generator(), media_type="text/event-stream")
     except HTTPException:
